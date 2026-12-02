@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "**/*.b64"
+      - "**/*.b64.part*"
+      - "**/*.b64.nparts"
 
 jobs:
   decode:
@@ -16,6 +18,38 @@ jobs:
       - name: Decode base64 assets and commit
         run: |
           set -euo pipefail
+
+          # Assemble split uploads: foo.b64.nparts (integer N) + foo.b64.part01..partN -> foo.b64
+          # Incomplete sets are skipped so parts can arrive across commits.
+          while IFS= read -r -d '' mf; do
+            n="$(tr -d '[:space:]' < "$mf")"
+            case "$n" in
+              ''|*[!0-9]*) echo "Invalid nparts file $mf"; exit 1 ;;
+            esac
+            stem="${mf%.nparts}"
+            missing=0
+            for i in $(seq 1 "$n"); do
+              part="$(printf '%s.part%02d' "$stem" "$i")"
+              if [ ! -f "$part" ]; then
+                echo "Incomplete set for $stem (missing ${part#./}); skipping"
+                missing=1
+                break
+              fi
+            done
+            if [ "$missing" -eq 0 ]; then
+              : > "${stem}.assembled.tmp"
+              for i in $(seq 1 "$n"); do
+                cat "$(printf '%s.part%02d' "$stem" "$i")" >> "${stem}.assembled.tmp"
+              done
+              mv "${stem}.assembled.tmp" "$stem"
+              rm -f "$mf"
+              for i in $(seq 1 "$n"); do
+                rm -f "$(printf '%s.part%02d' "$stem" "$i")"
+              done
+              echo "Assembled $stem"
+            fi
+          done < <(find . -type f -name '*.b64.nparts' -print0)
+
           found=0
           while IFS= read -r -d '' f; do
             out="${f%.b64}"
